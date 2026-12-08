@@ -1,87 +1,51 @@
 # Sentinel: Identity & Access Management
 
-> **Draft.** Edit this in your own words before publishing on Scarlet Labs. Replace everything in [square brackets], and delete anything that isn't true for your build. Recruiters can tell when a case study isn't the author's own, so make the "Challenges" section genuinely yours.
+Why I built it
 
-**Live demo:** [your Vercel link] · **Code:** [your GitHub link]
-**Demo login (view only):** [demo email] / [demo password]
-**Stack:** React, Node.js, Express, PostgreSQL, JWT, bcrypt, Zod · Tested with Node's test runner and GitHub Actions · Deployed on Vercel, Render and Neon
+Any company with internal software needs to know two things: who you are, and what you're allowed to do. Get that wrong and data leaks, or in fields like banking, healthcare and aviation, you fail an audit. I wanted to show I can build the security side of an app, not just nice screens.
 
-[Screenshot: login page]  [Screenshot: users page]  [Screenshot: audit log]
+What it does
+Sign up, sign in and sign out, with strong password rules
+Three roles (admin, manager, employee), each with its own permissions
+An admin console to search users, change roles, and disable or unlock accounts
+An audit log of sensitive actions, plus login history including failed attempts
+Password changes and "forgot password" with one-time email links
+Protection against password guessing
+How it fits together
+React (Vercel) ──/api──► Express API (Render) ──► PostgreSQL (Neon)
+Decisions I made
 
-## The problem
+Two tokens. A 15-minute access token handles requests, and a refresh token gets a new one. Each refresh token works once. If an old one shows up again, I assume it was stolen and sign the user out everywhere.
 
-Every company that runs internal software has to answer two questions reliably: *who is this person?* and *what are they allowed to do?* Getting it wrong means data leaks, and in regulated industries such as aviation, banking and healthcare, it also means failed audits. I built Sentinel to show that I can design and ship this kind of security-critical system, not only screens that look good.
+Nothing sensitive in localStorage. The access token stays in memory and the refresh token in an httpOnly cookie, so page scripts have a harder time stealing them.
 
-## What it does
+Permissions are checked fresh on every request. If someone is demoted or disabled, it applies immediately. It costs an extra database query, and I think that's worth it.
 
-- Registration, sign-in and sign-out with strong password rules
-- Role-based access control: admin, manager and employee, each with specific permissions
-- An admin console to search users, change roles, disable accounts and unlock locked ones
-- An audit log of every sensitive action, and a login history including failed attempts
-- Password change and a forgot-password flow with one-time email links
-- Brute-force protection and session management
+The server has the final say. Hiding a button isn't security, so the API checks permissions itself. New sign-ups are always employees, even if they try to send role: admin.
 
-## Architecture
+Security
+Risk	What I did
+Password guessing	bcrypt (cost 12), rate limiting, lockout after 5 failures
+Finding out who has an account	Same response whether or not the email exists
+Stolen database	Passwords and tokens are stored hashed
+Leaked reset link	Works once, expires in 30 minutes, only the newest is valid
+Admins locking everyone out	You can't disable or demote yourself, and the last admin is protected
+Bad input	Everything is validated with Zod
+Database
 
-```
-Browser (React) ──► Vercel ──rewrite /api──► Express API (Render) ──► PostgreSQL (Neon)
-   │                                              │
-   └─ access token kept in memory                 └─ roles, permissions, tokens, logs
-   └─ refresh token in an httpOnly cookie
-```
+Tables: users, roles, permissions, role_permissions, refresh_tokens, password_resets, login_history, audit_logs. Roles and permissions are separate, so I can change what a role does without changing code.
 
-The API is a stateless Express app. All state lives in PostgreSQL: users, roles, permissions, hashed refresh tokens, password-reset tokens, login history and audit logs.
+Testing
 
-## Key decisions
+Unit tests cover passwords, tokens and validation. [N] end-to-end tests run against a real PostgreSQL database, and GitHub Actions runs them on every push.
 
-**Short-lived access token, rotating refresh token.** A 15-minute JWT authorises requests. A separate random refresh token, stored in an `httpOnly` cookie, gets a new access token. Every refresh replaces the refresh token. If an old one is ever replayed, the server treats it as theft and signs the user out everywhere.
+What went wrong along the way
+Refreshing twice at once looked like token theft, so the app now shares a single refresh request.
+localhost wasn't 127.0.0.1. On Windows it resolved to an IPv6 address my API wasn't using.
+Cross-domain cookies could break sign-in, so I route API calls through the website's own domain.
+Rate limiting saw every visitor as one IP until I set how many proxies to trust.
+What's next
 
-**Access token in memory, not localStorage.** Any script on the page can read localStorage, so a single cross-site scripting bug would expose the token. Memory plus an httpOnly cookie limits that.
+Two-factor authentication, email verification, a page to manage your active sessions, and a role editor.
 
-**Permissions come from the database on every request.** The token only says who you are. Your current role and permissions are looked up each time, so promoting, demoting or disabling someone takes effect immediately instead of waiting for a token to expire. The cost is one extra query per request, which I accepted for correctness.
-
-**Tokens are stored hashed.** Refresh and reset tokens are saved as SHA-256 hashes, so a database leak can't be replayed as working sessions or reset links.
-
-**Server enforces everything.** The interface hides links you can't use, but that's cosmetic. Every endpoint checks permissions itself, and tests prove an employee gets a 403.
-
-**Safe by default.** Registration always creates an `employee`. A user can't pick a role, and tests cover an attempt to sneak in `role: admin`.
-
-## Threats considered
-
-| Threat | What I did |
-|--------|-----------|
-| Password guessing | bcrypt (cost 12), rate limiting, account lockout after 5 failures |
-| Finding which emails have accounts | Same error and similar timing for wrong password and unknown email; the reset form answers identically either way |
-| Stolen database | Passwords, refresh tokens and reset tokens are all hashed |
-| Stolen refresh token | Rotation with reuse detection |
-| Leaked reset link | Single use, 30-minute expiry, only the newest link works, removed from the address bar and sent with no referrer |
-| Admin locking themselves out | Can't disable or demote yourself; the last active admin is protected |
-| Insider misuse | Everything sensitive is written to an audit log with who, what, when and from where |
-| Bad input | Every request is validated with Zod; request size is capped; error messages never leak internals |
-
-## Database design
-
-[Add a diagram or table list: users, roles, permissions, role_permissions, refresh_tokens, password_resets, login_history, audit_logs. Explain why roles and permissions are separate tables: you can add a new role or change what a role can do without touching code.]
-
-## Testing
-
-- Unit tests for password rules, token handling and input validation
-- [N] end-to-end tests that run against a real PostgreSQL database and cover: sign-up and sign-in, lockout, role enforcement, immediate effect of role changes, disabling users, refresh-token rotation and reuse detection, password change, and the full reset flow
-- GitHub Actions runs everything on each push [add a badge once the first run passes]
-
-## Challenges and what I learned
-
-[Rewrite these from your own experience. Real examples from this build you can draw on:]
-
-- **A rotation race condition.** Because refresh tokens are single-use, two browser requests refreshing at the same moment would look like token theft. I fixed it by sharing one in-flight refresh request across the app.
-- **`localhost` is not always `127.0.0.1`.** On my Windows machine the frontend couldn't reach the API because `localhost` resolved to an IPv6 address the server wasn't using. I found it by testing each layer separately.
-- **Cookies across domains.** Browsers increasingly block third-party cookies, so hosting the website and API on different domains could break sign-in. I routed API calls through the website's own domain with a rewrite so the cookie stays first-party.
-- **Rate limiting behind proxies.** Behind two proxies, every visitor looked like the same IP until I configured how many proxies to trust.
-
-## What I'd build next
-
-Two-factor authentication, email verification at sign-up, a page for users to see and end their own active sessions, an editor for roles and permissions, and organisation-level separation for multi-tenant use.
-
-## Tech summary
-
-React 18 · Vite · React Router · Node.js · Express · PostgreSQL · JWT · bcrypt · Zod · Helmet · express-rate-limit · GitHub Actions · Vercel · Render · Neon
+Built with: React, Vite, Node.js, Express, PostgreSQL, JWT, bcrypt, Zod, Helmet
